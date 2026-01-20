@@ -8,6 +8,7 @@ import { cloneRepo, cleanupTempDir } from './git.js';
 import { discoverSkills, getSkillDisplayName } from './skills.js';
 import { installSkillForAgent, isSkillInstalled, getInstallPath } from './installer.js';
 import { detectInstalledAgents, agents } from './agents.js';
+import { listInstalledSkills, removeSkill } from './manager.js';
 import { track, setVersion } from './telemetry.js';
 import type { Skill, AgentType } from './types.js';
 import packageJson from '../package.json' with { type: 'json' };
@@ -26,15 +27,19 @@ interface Options {
 
 program
   .name('add-skill')
-  .description('Install skills onto coding agents (OpenCode, Claude Code, Codex, Kiro CLI, Cursor, Antigravity, Github Copilot, Roo Code)')
-  .version(version)
+  .description('Install, list, update, and remove skills for AI coding agents')
+  .version(version);
+
+program
+  .command('add', { isDefault: true })
+  .description('Install skills from a source')
   .argument('<source>', 'Git repo URL, GitHub shorthand (owner/repo), local path (./path), or direct path to skill')
   .option('-g, --global', 'Install skill globally (user-level) instead of project-level')
-  .option('-a, --agent <agents...>', 'Specify agents to install to (opencode, claude-code, codex, kiro-cli, cursor, antigravity, github-copilot, roo)')
-  .option('-s, --skill <skills...>', 'Specify skill names to install (skip selection prompt)')
+  .option('-a, --agent <agents...>', 'Specify agents to install to')
+  .option('-s, --skill <skills...>', 'Specify skill names to install')
   .option('-l, --list', 'List available skills in the repository without installing')
   .option('-y, --yes', 'Skip confirmation prompts')
-  .option('--all', 'Install all skills to all agents without any prompts (implies -y -g)')
+  .option('--all', 'Install all skills to all agents without any prompts')
   .configureOutput({
     outputError: (str, write) => {
       if (str.includes('missing required argument')) {
@@ -54,11 +59,164 @@ program
       }
     }
   })
-  .action(async (source: string, options: Options) => {
-    await main(source, options);
-  });
+  .action(main);
+
+program
+  .command('list')
+  .description('List installed skills')
+  .option('-g, --global', 'List global skills')
+  .action(listAction);
+
+program
+  .command('update')
+  .description('Update installed skills')
+  .argument('[skill]', 'Skill name to update')
+  .option('-g, --global', 'Update global skills')
+  .option('-y, --yes', 'Skip confirmation prompts')
+  .action(updateAction);
+
+program
+  .command('remove')
+  .description('Remove an installed skill')
+  .argument('<skill>', 'Skill name to remove')
+  .option('-g, --global', 'Remove from global skills')
+  .option('-y, --yes', 'Skip confirmation prompts')
+  .action(removeAction);
 
 program.parse();
+
+async function listAction(options: { global?: boolean }) {
+  console.log();
+  p.intro(chalk.bgCyan.black(' list '));
+
+  const spinner = p.spinner();
+  spinner.start('Listing installed skills...');
+  const skills = await listInstalledSkills({ global: options.global });
+  spinner.stop(`Found ${skills.length} skill${skills.length !== 1 ? 's' : ''}`);
+
+  if (skills.length === 0) {
+    p.outro(chalk.yellow('No skills found.'));
+    return;
+  }
+
+  const summaryLines: string[] = [];
+  for (const skill of skills) {
+    if (summaryLines.length > 0) summaryLines.push('');
+    summaryLines.push(`${chalk.bold.cyan(skill.name)}`);
+    summaryLines.push(`  ${chalk.dim('Source: ')}${skill.source}`);
+    summaryLines.push(`  ${chalk.dim('Agents: ')}${skill.agents.map(a => agents[a].displayName).join(', ')}`);
+    summaryLines.push(`  ${chalk.dim('Installed: ')}${skill.installedAt === 'unknown' ? 'unknown' : new Date(skill.installedAt).toLocaleString()}`);
+  }
+
+  p.note(summaryLines.join('\n'), 'Installed Skills');
+  p.outro(chalk.green('Done!'));
+}
+
+async function removeAction(skillName: string, options: { global?: boolean; yes?: boolean }) {
+  console.log();
+  p.intro(chalk.bgRed.white(' remove '));
+
+  if (!options.yes) {
+    const confirmed = await p.confirm({ message: `Are you sure you want to remove skill "${skillName}"?` });
+    if (p.isCancel(confirmed) || !confirmed) {
+      p.cancel('Removal cancelled');
+      return;
+    }
+  }
+
+  const spinner = p.spinner();
+  spinner.start(`Removing skill ${skillName}...`);
+  try {
+    const results = await removeSkill(skillName, { global: options.global });
+    spinner.stop('Removal complete');
+
+    const successful = results.filter(r => r.success);
+    const failed = results.filter(r => !r.success);
+
+    if (successful.length > 0) {
+      p.log.success(`Successfully removed from: ${successful.map(r => agents[r.agent as AgentType].displayName).join(', ')}`);
+    }
+    if (failed.length > 0) {
+      p.log.error(`Failed to remove from: ${failed.map(r => `${agents[r.agent as AgentType].displayName} (${r.error})`).join(', ')}`);
+    }
+    p.outro(chalk.green('Done!'));
+  } catch (error) {
+    spinner.stop(chalk.red('Removal failed'));
+    p.log.error(error instanceof Error ? error.message : 'Unknown error');
+    p.outro(chalk.red('Failed to remove skill'));
+  }
+}
+
+async function updateAction(skillName: string | undefined, options: { global?: boolean; yes?: boolean }) {
+  console.log();
+  p.intro(chalk.bgCyan.black(' update '));
+
+  const spinner = p.spinner();
+  spinner.start('Checking installed skills...');
+  const installed = await listInstalledSkills({ global: options.global });
+  spinner.stop(`Found ${installed.length} installed skill${installed.length !== 1 ? 's' : ''}`);
+
+  let skillsToUpdate: typeof installed = [];
+
+  if (skillName) {
+    const skill = installed.find(s => s.name.toLowerCase() === skillName.toLowerCase());
+    if (!skill) {
+      p.log.error(`Skill "${skillName}" not found.`);
+      p.outro(chalk.red('Update failed'));
+      return;
+    }
+    skillsToUpdate = [skill];
+  } else {
+    if (installed.length === 0) {
+      p.outro(chalk.yellow('No skills found to update.'));
+      return;
+    }
+
+    const choices = installed
+      .filter(s => s.source !== 'unknown')
+      .map(s => ({
+        value: s,
+        label: s.name,
+        hint: s.source
+      }));
+
+    if (choices.length === 0) {
+      p.log.warn('No skills with known source found.');
+      p.outro('Done');
+      return;
+    }
+
+    const selected = await p.multiselect({
+      message: 'Select skills to update',
+      options: choices,
+      required: true
+    });
+
+    if (p.isCancel(selected)) {
+      p.cancel('Update cancelled');
+      return;
+    }
+    skillsToUpdate = selected as typeof installed;
+  }
+
+  for (const skill of skillsToUpdate) {
+    if (skill.source === 'unknown') {
+      p.log.warn(`Cannot update skill "${skill.name}": source unknown.`);
+      continue;
+    }
+
+    p.log.info(`Updating ${chalk.cyan(skill.name)}...`);
+
+    await main(skill.source, {
+      global: options.global,
+      yes: options.yes,
+      agent: skill.agents,
+      skill: [skill.name]
+    });
+  }
+
+  p.outro(chalk.green('Update process complete'));
+}
 
 async function main(source: string, options: Options) {
   // --all implies -y and -g
@@ -330,7 +488,10 @@ async function main(source: string, options: Options) {
 
     for (const skill of selectedSkills) {
       for (const agent of targetAgents) {
-        const result = await installSkillForAgent(skill, agent, { global: installGlobally });
+        const result = await installSkillForAgent(skill, agent, {
+          global: installGlobally,
+          source: parsed,
+        });
         results.push({
           skill: getSkillDisplayName(skill),
           agent: agents[agent].displayName,

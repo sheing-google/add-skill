@@ -1,6 +1,6 @@
-import { mkdir, cp, access, readdir } from 'fs/promises';
+import { mkdir, cp, access, readdir, writeFile } from 'fs/promises';
 import { join, basename, normalize, resolve, sep } from 'path';
-import type { Skill, AgentType } from './types.js';
+import type { Skill, AgentType, ParsedSource, SkillMetadata } from './types.js';
 import { agents } from './agents.js';
 
 interface InstallResult {
@@ -54,7 +54,7 @@ function isPathSafe(basePath: string, targetPath: string): boolean {
 export async function installSkillForAgent(
   skill: Skill,
   agentType: AgentType,
-  options: { global?: boolean; cwd?: string } = {}
+  options: { global?: boolean; cwd?: string; source?: ParsedSource } = {}
 ): Promise<InstallResult> {
   const agent = agents[agentType];
   
@@ -80,6 +80,17 @@ export async function installSkillForAgent(
   try {
     await mkdir(targetDir, { recursive: true });
     await copyDirectory(skill.path, targetDir);
+
+    if (options.source) {
+      const metadata: SkillMetadata = {
+        name: skill.name,
+        source: options.source.url,
+        ref: options.source.ref,
+        subpath: options.source.subpath,
+        installedAt: new Date().toISOString(),
+      };
+      await writeFile(join(targetDir, '.skill-metadata.json'), JSON.stringify(metadata, null, 2));
+    }
 
     return { success: true, path: targetDir };
   } catch (error) {

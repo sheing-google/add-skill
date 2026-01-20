@@ -22,3 +22,11 @@ export interface ParsedSource {
   localPath?: string;
   ref?: string;
 }
+
+export interface SkillMetadata {
+  name: string;
+  source: string;
+  ref?: string;
+  subpath?: string;
+  installedAt: string;
+}
