@@ -118,9 +118,13 @@ export const agents: Record<AgentType, AgentConfig> = {
     name: 'opencode',
     displayName: 'OpenCode',
     skillsDir: '.opencode/skills',
-    globalSkillsDir: join(home, '.config/opencode/skills'),
+    globalSkillsDir: join(home, '.config/opencode/skill'),
     detectInstalled: async () => {
-      return existsSync(join(home, '.config/opencode')) || existsSync(join(home, '.claude/skills'));
+      return (
+        existsSync(join(home, '.config/opencode')) ||
+        existsSync(join(home, '.opencode')) ||
+        existsSync(join(home, '.claude/skills'))
+      );
     },
   },
   roo: {
