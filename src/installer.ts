@@ -1,6 +1,6 @@
-import { mkdir, cp, access, readdir } from 'fs/promises';
+import { mkdir, cp, access, readdir, writeFile, rm } from 'fs/promises';
 import { join, basename, normalize, resolve, sep } from 'path';
-import type { Skill, AgentType } from './types.js';
+import type { Skill, AgentType, ParsedSource, SkillMetadata } from './types.js';
 import { agents } from './agents.js';
 
 interface InstallResult {
@@ -54,7 +54,7 @@ function isPathSafe(basePath: string, targetPath: string): boolean {
 export async function installSkillForAgent(
   skill: Skill,
   agentType: AgentType,
-  options: { global?: boolean; cwd?: string } = {}
+  options: { global?: boolean; cwd?: string; source?: ParsedSource } = {}
 ): Promise<InstallResult> {
   const agent = agents[agentType];
   
@@ -80,6 +80,17 @@ export async function installSkillForAgent(
   try {
     await mkdir(targetDir, { recursive: true });
     await copyDirectory(skill.path, targetDir);
+
+    // Save metadata
+    if (options.source) {
+      const metadata: SkillMetadata = {
+        name: skill.name,
+        description: skill.description,
+        source: options.source,
+        installedAt: new Date().toISOString(),
+      };
+      await writeFile(join(targetDir, '.skill-metadata.json'), JSON.stringify(metadata, null, 2));
+    }
 
     return { success: true, path: targetDir };
   } catch (error) {
@@ -174,4 +185,24 @@ export function getInstallPath(
   }
   
   return installPath;
+}
+
+export async function uninstallSkillFromAgent(
+  skillName: string,
+  agentType: AgentType,
+  options: { global?: boolean; cwd?: string } = {}
+): Promise<InstallResult> {
+  const targetDir = getInstallPath(skillName, agentType, options);
+
+  try {
+    await access(targetDir);
+    await rm(targetDir, { recursive: true, force: true });
+    return { success: true, path: targetDir };
+  } catch (error) {
+    return {
+      success: false,
+      path: targetDir,
+      error: error instanceof Error ? error.message : 'Skill not found or could not be removed',
+    };
+  }
 }
