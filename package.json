@@ -4,8 +4,7 @@
   "description": "Install agent skills onto coding agents (OpenCode, Claude Code, Codex, Cursor)",
   "type": "module",
   "bin": {
-    "add-skill": "./dist/index.js",
-    "skills": "./dist/index.js"
+    "add-skill": "./dist/index.js"
   },
   "files": [
     "dist",

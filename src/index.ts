@@ -25,8 +25,8 @@ interface Options {
 }
 
 program
-  .name('skills')
-  .description('Manage skills for coding agents (OpenCode, Claude Code, Codex, Kiro CLI, Cursor, Antigravity, Github Copilot, Roo Code)')
+  .name('add-skill')
+  .description('Install skills onto coding agents (OpenCode, Claude Code, Codex, Kiro CLI, Cursor, Antigravity, Github Copilot, Roo Code)')
   .version(version);
 
 program
@@ -49,12 +49,12 @@ program
         console.log(chalk.bgRed.white.bold(' ERROR ') + ' ' + chalk.red('Missing required argument: source'));
         console.log();
         console.log(chalk.dim('  Usage:'));
-        console.log(`    ${chalk.cyan('npx skills add')} ${chalk.yellow('<source>')} ${chalk.dim('[options]')}`);
+        console.log(`    ${chalk.cyan('npx add-skill')} ${chalk.yellow('<source>')} ${chalk.dim('[options]')}`);
         console.log();
         console.log(chalk.dim('  Example:'));
-        console.log(`    ${chalk.cyan('npx skills add')} ${chalk.yellow('vercel-labs/agent-skills')}`);
+        console.log(`    ${chalk.cyan('npx add-skill')} ${chalk.yellow('vercel-labs/agent-skills')}`);
         console.log();
-        console.log(chalk.dim('  Run') + ` ${chalk.cyan('npx skills add --help')} ` + chalk.dim('for more information.'));
+        console.log(chalk.dim('  Run') + ` ${chalk.cyan('npx add-skill --help')} ` + chalk.dim('for more information.'));
         console.log();
       } else {
         write(str);
@@ -62,13 +62,17 @@ program
     }
   });
 
-// Handle default command behavior for "add-skill <source>" or "skills <source>"
-// If the first argument is not a known command, treat it as the "add" command
-const isKnownCommand = (cmd: string) => ['add', 'list', 'update', 'remove', 'help', '-v', '--version', '-h', '--help'].includes(cmd);
-const firstArg = process.argv[2];
+// Handle default command behavior for "add-skill <source>"
+// If no known command is provided, we treat it as the "add" command for backward compatibility
+const args = process.argv.slice(2);
+const knownCommands = ['add', 'list', 'update', 'remove', 'help'];
+const knownOptions = ['-h', '--help', '-V', '--version'];
 
-if (firstArg && !firstArg.startsWith('-') && !isKnownCommand(firstArg)) {
-    // Insert "add" as the second argument (after the node and script path)
+const hasCommand = args.some(arg => knownCommands.includes(arg));
+const hasGlobalOption = args.some(arg => knownOptions.includes(arg));
+
+if (!hasCommand && !hasGlobalOption && args.length > 0) {
+    // Insert "add" at the beginning of the arguments
     process.argv.splice(2, 0, 'add');
 }
 
