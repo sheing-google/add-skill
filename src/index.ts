@@ -3,12 +3,14 @@
 import { program } from 'commander';
 import * as p from '@clack/prompts';
 import chalk from 'chalk';
+import { basename } from 'path';
 import { parseSource, getOwnerRepo } from './source-parser.js';
 import { cloneRepo, cleanupTempDir } from './git.js';
 import { discoverSkills, getSkillDisplayName } from './skills.js';
 import { installSkillForAgent, isSkillInstalled, getInstallPath } from './installer.js';
 import { detectInstalledAgents, agents } from './agents.js';
 import { track, setVersion } from './telemetry.js';
+import { listInstalledSkills, removeSkill } from './lifecycle.js';
 import type { Skill, AgentType } from './types.js';
 import packageJson from '../package.json' with { type: 'json' };
 
@@ -24,43 +26,64 @@ interface Options {
   all?: boolean;
 }
 
+const binName = basename(process.argv[1]);
 program
-  .name('add-skill')
-  .description('Install skills onto coding agents (OpenCode, Claude Code, Codex, Kiro CLI, Cursor, Antigravity, Github Copilot, Roo Code)')
-  .version(version)
-  .argument('<source>', 'Git repo URL, GitHub shorthand (owner/repo), local path (./path), or direct path to skill')
+  .name(binName.includes('add-skill') ? 'add-skill' : 'skills')
+  .description('Manage agent skills for coding agents (OpenCode, Claude Code, Codex, Kiro CLI, Cursor, Antigravity, Github Copilot, Roo Code)')
+  .version(version);
+
+program
+  .command('add')
+  .description('Install skills onto coding agents')
+  .argument('<source>', 'Git repo URL, GitHub shorthand, local path, or direct path to skill')
   .option('-g, --global', 'Install skill globally (user-level) instead of project-level')
-  .option('-a, --agent <agents...>', 'Specify agents to install to (opencode, claude-code, codex, kiro-cli, cursor, antigravity, github-copilot, roo)')
-  .option('-s, --skill <skills...>', 'Specify skill names to install (skip selection prompt)')
+  .option('-a, --agent <agents...>', 'Specify agents to install to')
+  .option('-s, --skill <skills...>', 'Specify skill names to install')
   .option('-l, --list', 'List available skills in the repository without installing')
   .option('-y, --yes', 'Skip confirmation prompts')
-  .option('--all', 'Install all skills to all agents without any prompts (implies -y -g)')
-  .configureOutput({
-    outputError: (str, write) => {
-      if (str.includes('missing required argument')) {
-        console.log();
-        console.log(chalk.bgRed.white.bold(' ERROR ') + ' ' + chalk.red('Missing required argument: source'));
-        console.log();
-        console.log(chalk.dim('  Usage:'));
-        console.log(`    ${chalk.cyan('npx add-skill')} ${chalk.yellow('<source>')} ${chalk.dim('[options]')}`);
-        console.log();
-        console.log(chalk.dim('  Example:'));
-        console.log(`    ${chalk.cyan('npx add-skill')} ${chalk.yellow('vercel-labs/agent-skills')}`);
-        console.log();
-        console.log(chalk.dim('  Run') + ` ${chalk.cyan('npx add-skill --help')} ` + chalk.dim('for more information.'));
-        console.log();
-      } else {
-        write(str);
-      }
-    }
-  })
+  .option('--all', 'Install all skills to all agents without any prompts')
   .action(async (source: string, options: Options) => {
-    await main(source, options);
+    await runInstall(source, options);
   });
 
-program.parse();
+program
+  .command('list')
+  .description('List all installed skills')
+  .action(async () => {
+    await runList();
+  });
 
-async function main(source: string, options: Options) {
+program
+  .command('remove')
+  .description('Uninstall skills')
+  .argument('<names...>', 'Names of skills to remove')
+  .option('-y, --yes', 'Skip confirmation prompts')
+  .action(async (names: string[], options: { yes?: boolean }) => {
+    await runRemove(names, options);
+  });
+
+program
+  .command('update')
+  .description('Update installed skills to the latest version')
+  .argument('[names...]', 'Names of skills to update (updates all if omitted)')
+  .option('-y, --yes', 'Skip confirmation prompts')
+  .action(async (names: string[], options: { yes?: boolean }) => {
+    await runUpdate(names, options);
+  });
+
+// Support legacy "add-skill <source>" and "skills <source>"
+// If the first argument is not a command, treat it as "add"
+const args = process.argv.slice(2);
+const commands = ['add', 'list', 'remove', 'update', '-v', '--version', '-h', '--help'];
+if (args.length > 0 && !commands.includes(args[0]) && !args[0].startsWith('-')) {
+  // If it's a known command or flag, let commander handle it
+  // Otherwise, it's likely a source for "add"
+  args.unshift('add');
+}
+
+program.parse([process.argv[0], process.argv[1], ...args]);
+
+async function runInstall(source: string, options: Options) {
   // --all implies -y and -g
   if (options.all) {
     options.yes = true;
@@ -122,7 +145,7 @@ async function main(source: string, options: Options) {
       console.log();
       p.outro('Use --skill <name> to install specific skills');
       await cleanup(tempDir);
-      process.exit(0);
+      return;
     }
 
     let selectedSkills: Skill[];
@@ -170,7 +193,7 @@ async function main(source: string, options: Options) {
       if (p.isCancel(selected)) {
         p.cancel('Installation cancelled');
         await cleanup(tempDir);
-        process.exit(0);
+        return;
       }
 
       selectedSkills = selected as Skill[];
@@ -221,7 +244,7 @@ async function main(source: string, options: Options) {
           if (p.isCancel(selected)) {
             p.cancel('Installation cancelled');
             await cleanup(tempDir);
-            process.exit(0);
+            return;
           }
 
           targetAgents = selected as AgentType[];
@@ -251,7 +274,7 @@ async function main(source: string, options: Options) {
         if (p.isCancel(selected)) {
           p.cancel('Installation cancelled');
           await cleanup(tempDir);
-          process.exit(0);
+          return;
         }
 
         targetAgents = selected as AgentType[];
@@ -272,7 +295,7 @@ async function main(source: string, options: Options) {
       if (p.isCancel(scope)) {
         p.cancel('Installation cancelled');
         await cleanup(tempDir);
-        process.exit(0);
+        return;
       }
 
       installGlobally = scope as boolean;
@@ -320,7 +343,7 @@ async function main(source: string, options: Options) {
       if (p.isCancel(confirmed) || !confirmed) {
         p.cancel('Installation cancelled');
         await cleanup(tempDir);
-        process.exit(0);
+        return;
       }
     }
 
@@ -330,7 +353,7 @@ async function main(source: string, options: Options) {
 
     for (const skill of selectedSkills) {
       for (const agent of targetAgents) {
-        const result = await installSkillForAgent(skill, agent, { global: installGlobally });
+        const result = await installSkillForAgent(skill, agent, { global: installGlobally, source: parsed });
         results.push({
           skill: getSkillDisplayName(skill),
           agent: agents[agent].displayName,
@@ -428,6 +451,114 @@ async function main(source: string, options: Options) {
   } finally {
     await cleanup(tempDir);
   }
+}
+
+async function runList() {
+  p.intro(chalk.bgCyan.black(' installed skills '));
+  const spinner = p.spinner();
+  spinner.start('Scanning for installed skills...');
+  const installed = await listInstalledSkills();
+  spinner.stop(`Found ${installed.length} installed skill${installed.length !== 1 ? 's' : ''}`);
+
+  if (installed.length === 0) {
+    p.outro('No skills installed');
+    return;
+  }
+
+  for (const skill of installed) {
+    console.log();
+    p.log.step(chalk.bold.cyan(skill.name));
+    p.log.message(chalk.dim(skill.description));
+    p.log.message(`${chalk.bold('Source:')} ${chalk.yellow(skill.source)}`);
+    p.log.message(`${chalk.bold('Agents:')} ${skill.installations.map(i => agents[i.agent].displayName + (i.global ? ' (global)' : '')).join(', ')}`);
+  }
+  console.log();
+  p.outro(chalk.green('Done!'));
+}
+
+async function runRemove(names: string[], options: { yes?: boolean }) {
+  p.intro(chalk.bgRed.white(' remove skills '));
+  const installed = await listInstalledSkills();
+
+  for (const name of names) {
+    const skill = installed.find(s => s.name.toLowerCase() === name.toLowerCase());
+    if (!skill) {
+      p.log.error(`Skill not found: ${name}`);
+      continue;
+    }
+
+    p.log.info(`Found ${skill.name} installed for: ${skill.installations.map(i => agents[i.agent].displayName).join(', ')}`);
+
+    if (!options.yes) {
+      const confirmed = await p.confirm({ message: `Remove ${skill.name} from all agents?` });
+      if (p.isCancel(confirmed) || !confirmed) {
+        p.cancel('Removal cancelled');
+        continue;
+      }
+    }
+
+    const spinner = p.spinner();
+    spinner.start(`Removing ${skill.name}...`);
+    const results = await removeSkill(skill.name, skill.installations);
+    spinner.stop(`Removed ${skill.name}`);
+
+    for (const res of results) {
+      if (res.success) {
+        p.log.success(`Removed from ${agents[res.agent].displayName}${res.global ? ' (global)' : ''}`);
+      } else {
+        p.log.error(`Failed to remove from ${agents[res.agent].displayName}: ${res.error}`);
+      }
+    }
+  }
+  p.outro(chalk.green('Done!'));
+}
+
+async function runUpdate(names: string[], options: { yes?: boolean }) {
+  p.intro(chalk.bgCyan.black(' update skills '));
+  const installed = await listInstalledSkills();
+
+  const skillsToUpdate = names.length > 0
+    ? installed.filter(s => names.some(n => n.toLowerCase() === s.name.toLowerCase()))
+    : installed;
+
+  if (skillsToUpdate.length === 0) {
+    if (names.length > 0) {
+      p.log.error(`No matching skills found to update: ${names.join(', ')}`);
+    } else {
+      p.log.info('No skills installed to update.');
+    }
+    p.outro('Update complete');
+    return;
+  }
+
+  p.log.info(`Updating ${skillsToUpdate.length} skill${skillsToUpdate.length !== 1 ? 's' : ''}`);
+
+  for (const skill of skillsToUpdate) {
+    p.log.step(`Updating ${chalk.bold.cyan(skill.name)}...`);
+
+    // For each agent/scope, we'll re-run the install flow
+    // Simplified: runInstall with the original source URL
+    // This will prompt for agents again if not provided, which might be annoying.
+    // Better: runInstall with specific agents and global flag.
+
+    const installationsByGlobal = new Map<boolean, AgentType[]>();
+    for (const inst of skill.installations) {
+      const list = installationsByGlobal.get(inst.global) || [];
+      list.push(inst.agent);
+      installationsByGlobal.set(inst.global, list);
+    }
+
+    for (const [global, targetAgents] of installationsByGlobal.entries()) {
+      await runInstall(skill.parsedSource.url, {
+        global,
+        agent: targetAgents,
+        skill: [skill.name],
+        yes: options.yes ?? true, // Default to yes for updates if not specified
+      });
+    }
+  }
+
+  p.outro(chalk.green('Update complete!'));
 }
 
 async function cleanup(tempDir: string | null) {
