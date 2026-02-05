@@ -7,6 +7,23 @@ export interface Skill {
   metadata?: Record<string, string>;
 }
 
+export interface SkillMetadata {
+  name: string;
+  source: ParsedSource;
+  installedAt: string;
+}
+
+export interface InstalledSkill {
+  name: string;
+  description?: string;
+  metadata?: SkillMetadata;
+  agents: {
+    type: AgentType;
+    global: boolean;
+    path: string;
+  }[];
+}
+
 export interface AgentConfig {
   name: string;
   displayName: string;

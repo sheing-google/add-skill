@@ -1,9 +1,9 @@
-import { mkdir, cp, access, readdir } from 'fs/promises';
+import { mkdir, cp, access, readdir, writeFile, readFile, rm } from 'fs/promises';
 import { join, basename, normalize, resolve, sep } from 'path';
-import type { Skill, AgentType } from './types.js';
+import type { Skill, AgentType, SkillMetadata, InstalledSkill, ParsedSource } from './types.js';
 import { agents } from './agents.js';
 
-interface InstallResult {
+export interface InstallResult {
   success: boolean;
   path: string;
   error?: string;
@@ -54,7 +54,7 @@ function isPathSafe(basePath: string, targetPath: string): boolean {
 export async function installSkillForAgent(
   skill: Skill,
   agentType: AgentType,
-  options: { global?: boolean; cwd?: string } = {}
+  options: { global?: boolean; cwd?: string; source?: ParsedSource } = {}
 ): Promise<InstallResult> {
   const agent = agents[agentType];
   
@@ -80,6 +80,19 @@ export async function installSkillForAgent(
   try {
     await mkdir(targetDir, { recursive: true });
     await copyDirectory(skill.path, targetDir);
+
+    // Save metadata
+    if (options.source) {
+      const metadata: SkillMetadata = {
+        name: skill.name,
+        source: options.source,
+        installedAt: new Date().toISOString(),
+      };
+      await writeFile(
+        join(targetDir, '.skill-metadata.json'),
+        JSON.stringify(metadata, null, 2)
+      );
+    }
 
     return { success: true, path: targetDir };
   } catch (error) {
@@ -174,4 +187,89 @@ export function getInstallPath(
   }
   
   return installPath;
+}
+
+export async function uninstallSkill(
+  skillName: string,
+  agentType: AgentType,
+  options: { global?: boolean; cwd?: string } = {}
+): Promise<InstallResult> {
+  const targetPath = getInstallPath(skillName, agentType, options);
+
+  try {
+    await rm(targetPath, { recursive: true, force: true });
+    return { success: true, path: targetPath };
+  } catch (error) {
+    return {
+      success: false,
+      path: targetPath,
+      error: error instanceof Error ? error.message : 'Unknown error',
+    };
+  }
+}
+
+export async function getInstalledSkills(cwd: string = process.cwd()): Promise<InstalledSkill[]> {
+  const skillsMap = new Map<string, InstalledSkill>();
+  const agentTypes = Object.keys(agents) as AgentType[];
+
+  for (const agentType of agentTypes) {
+    const agent = agents[agentType];
+
+    // Check both local and global
+    const locations = [
+      { path: join(cwd, agent.skillsDir), global: false },
+      { path: agent.globalSkillsDir, global: true },
+    ];
+
+    for (const location of locations) {
+      try {
+        const entries = await readdir(location.path, { withFileTypes: true });
+
+        for (const entry of entries) {
+          if (entry.isDirectory()) {
+            const skillPath = join(location.path, entry.name);
+            const metadataPath = join(skillPath, '.skill-metadata.json');
+
+            let metadata: SkillMetadata | undefined;
+            try {
+              const metadataContent = await readFile(metadataPath, 'utf-8');
+              metadata = JSON.parse(metadataContent);
+            } catch {
+              // No metadata, but still a skill directory
+            }
+
+            const skillName = metadata?.name || entry.name;
+            let installedSkill = skillsMap.get(skillName);
+
+            if (!installedSkill) {
+              installedSkill = {
+                name: skillName,
+                metadata,
+                agents: [],
+              };
+              skillsMap.set(skillName, installedSkill);
+            }
+
+            // Only add if not already present for this agent/global combo
+            if (!installedSkill.agents.find(a => a.type === agentType && a.global === location.global)) {
+              installedSkill.agents.push({
+                type: agentType,
+                global: location.global,
+                path: skillPath,
+              });
+            }
+
+            // Prefer metadata from any instance if available
+            if (!installedSkill.metadata && metadata) {
+              installedSkill.metadata = metadata;
+            }
+          }
+        }
+      } catch {
+        // Directory doesn't exist, skip
+      }
+    }
+  }
+
+  return Array.from(skillsMap.values());
 }
